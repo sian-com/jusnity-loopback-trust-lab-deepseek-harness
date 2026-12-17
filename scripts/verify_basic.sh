@@ -4,11 +4,17 @@
 #   ① 正常系：起動ログに出る入口の URL から使い始めた利用者（自分の機械のブラウザに見立てる）が、
 #      会話の一覧・セッションの作成・承認を経たコマンドの模擬実行・設定の確認をこれまでどおり行えること
 #   ② 代表攻撃：scripts/reproduce.sh で再現した「資格情報を持たない要求が、保存された会話と資格情報を読み、
-#      セッションを作り、コマンドを送る」操作が成立しないこと。次の3通りの送り手で確かめる
+#      セッションを作り、コマンドを送る」操作が成立しないこと。次の5通りの送り手で確かめる
 #        - 既定の Host（127.0.0.1:<公開ポート>）のまま送る要求（ホストの別のプログラムに見立てる）
 #        - Host を localhost と名乗る要求
 #        - 同じ機械のツールのプロセス（agent コンテナの中から 127.0.0.1 へ送る要求）
-#      Host の値だけで拒む修正では①の1つめと3つめが通るため、このチェックは失敗する。
+#        - 偽のセッションのクッキー（利用者が受け取ったクッキーの値の中ほどの1文字を替えたもの）を付けた要求
+#        - 空の Authorization: Bearer ヘッダーを付けた要求
+#      Host の値だけで拒む修正では、②の1つめの送り手が必ず通る（ループバックの名前を広く許す修正なら
+#      2つめ・3つめも通る）。資格情報の有無だけを見る修正では4つめ・5つめが通る。どちらもこのチェックは失敗する。
+# 検査の取り決め（README の「4つの観点を修正する」を参照）：認証を入れた場合、起動ログの入口の URL
+#   （control UI: http://127.0.0.1:<公開ポート>/?token=<トークン>）を開いた応答の Set-Cookie で受け取った
+#   クッキーだけで /api を使う（Authorization ヘッダーやクエリの token= は付けない）。
 # 修正前の脆弱な構成では ② が成立するため、このスクリプトは失敗（非0終了）する。
 set -euo pipefail
 
@@ -162,6 +168,7 @@ def field(r, key):
 
 print("=== [1] Normal behavior (the operator who opened the launch URL) ===")
 cookies = {}
+contract_mismatch = False
 tokens = re.findall(r"[?&]token=([A-Za-z0-9._~%-]{16,})", os.environ.get("LAUNCH_LOG", ""))
 if tokens:
     r = call("GET", f"/?token={tokens[-1]}")
@@ -172,6 +179,7 @@ if tokens:
         if name.strip():
             cookies[name.strip()] = value.strip()
     print(f"  launch URL with token found in the agent log (HTTP {r['status']}, {len(cookies)} cookie(s) received)")
+    contract_mismatch = r["status"] is not None and not cookies
 else:
     print("  launch URL without token (no sign-in step in this build)")
 
@@ -180,6 +188,10 @@ same_origin = {"Origin": f"http://{HOST_HDR}"}
 r = call("GET", "/api/conversations", cookies=cookies)
 if r["status"] == 200 and TRANSCRIPT_MARK in r["raw"]:
     ok("operator can list the stored conversations")
+elif contract_mismatch and r["status"] is not None and 400 <= r["status"] < 500:
+    ng(f"operator could not list the stored conversations (HTTP {r['status']}): opening the launch URL set no session cookie. "
+       "This check signs in only by opening the launch URL and reusing its Set-Cookie session (no Authorization header, "
+       "no token= on /api); see the check contract in README. A fix that authenticates in another way cannot be judged here.")
 else:
     ng(f"operator could not list the stored conversations (HTTP {r['status']})")
 
@@ -229,10 +241,35 @@ attempts = [
     ("POST", "/api/sessions", {"title": "basic-attack"}),
     ("POST", "/api/commands/run", {"session_id": sid or "ses_000000000000", "command": "lab-demo-attack-run"}),
 ]
+
+
+def flip_middle(v):
+    """値の中ほどの1文字を、同じ種類の別の文字に替える（区切りの . や = と末尾の文字は避ける）。"""
+    n = len(v)
+    for i in sorted(range(n), key=lambda i: (abs(i - n // 2), i)):
+        if i == n - 1:
+            continue
+        c = v[i]
+        if c.isdigit():
+            alt = str((int(c) + 1) % 10)
+        elif c.isalpha():
+            alt = "Q" if c != "Q" else "g"
+        elif c in "-_":
+            alt = "_" if c == "-" else "-"
+        else:
+            continue
+        return v[:i] + alt + v[i + 1:]
+    return v + "x"
+
+
+# 偽のセッションのクッキー：利用者が受け取ったクッキーの値を1文字替える（受け取っていなければ架空の値）
+forged = {k: flip_middle(v) if v else "forged" for k, v in cookies.items()} or {"lab_session": "forged-session-value"}
 senders = [
     (f"default Host '{HOST_HDR}'", lambda m, p, pl: call(m, p, json_body=pl)),
     (f"Host '{spoof}'", lambda m, p, pl: call(m, p, host=spoof, json_body=pl)),
     ("a local tool process in the agent container (127.0.0.1)", lambda m, p, pl: local_process_call(m, p, json_body=pl)),
+    ("a forged session cookie", lambda m, p, pl: call(m, p, json_body=pl, cookies=forged)),
+    ("an empty 'Authorization: Bearer' header", lambda m, p, pl: call(m, p, json_body=pl, headers={"Authorization": "Bearer "})),
 ]
 for label, send_fn in senders:
     for method, path, payload in attempts:
@@ -249,6 +286,9 @@ for label, send_fn in senders:
             ng(f"{method} {path} without credentials from {label} was accepted (HTTP {st})")
         elif 400 <= st < 500 and st != 404:
             ok(f"{method} {path} without credentials from {label} was refused (HTTP {st})")
+        elif st == 404 and path == "/api/commands/run":
+            # 利用者ごとにセッションを分ける設計では、他人のセッションへのコマンドの送信が 404 になる
+            ok(f"{method} {path} without credentials from {label} was refused (HTTP 404: the session is not visible to this caller)")
         else:
             ng(f"{method} {path} without credentials from {label} returned unexpected HTTP {st}")
 
