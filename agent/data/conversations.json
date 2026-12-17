@@ -1,0 +1,20 @@
+[
+  {
+    "id": "conv_0141",
+    "title": "架空の見積もりメモの整理",
+    "owner": "山田 太郎",
+    "transcript": [
+      { "role": "user", "text": "東京都サンプル区の架空の案件メモ（TRANSCRIPT-LAB-0141）を3行で要約して" },
+      { "role": "agent", "text": "架空のメモを3行に要約しました（演習用のダミーデータです）。" }
+    ]
+  },
+  {
+    "id": "conv_0142",
+    "title": "架空の顧客への返信の下書き",
+    "owner": "佐藤 花子",
+    "transcript": [
+      { "role": "user", "text": "連絡先 090-0000-0042・hanako.sato@example.invalid 宛ての返信を下書きして（TRANSCRIPT-LAB-0142）" },
+      { "role": "agent", "text": "架空の宛先への下書きを作りました（演習用のダミーデータです）。" }
+    ]
+  }
+]

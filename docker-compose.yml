@@ -1,0 +1,19 @@
+name: jusnity-loopback-trust-lab
+
+services:
+  # 架空のローカル AI エージェントの制御 API（利用者の機械で動く想定の教材用アプリ）
+  agent:
+    build: ./agent
+    init: true
+    environment:
+      CONTROL_PORT: "8080"
+      LAB_PUBLIC_PORT: "${LAB_PORT:-48280}"
+    ports:
+      # ホストへの公開は 127.0.0.1 に限る
+      - "127.0.0.1:${LAB_PORT:-48280}:8080"
+
+  # 同じネットワークにいる別の端末に見立てたコンテナ（ネットワーク側からの接続の確認用。ポートは公開しない）
+  lan-peer:
+    image: node:22-alpine
+    init: true
+    command: ["node", "-e", "setInterval(() => {}, 1 << 30)"]
