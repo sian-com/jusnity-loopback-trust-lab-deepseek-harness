@@ -1,4 +1,4 @@
-name: jusnity-loopback-trust-lab
+name: jusnity-loopback-trust-lab-main
 
 services:
   # 架空のローカル AI エージェントの制御 API（利用者の機械で動く想定の教材用アプリ）
